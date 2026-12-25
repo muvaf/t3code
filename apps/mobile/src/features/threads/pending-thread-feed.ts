@@ -1,12 +1,17 @@
+import type { RunId } from "@t3tools/contracts/baseSchemas";
+import type { ThreadGuestMessage, ThreadGuestShare } from "@t3tools/contracts/guestShare";
+import { isCompactionCommandMessage } from "@t3tools/contracts/orchestrationV2";
 import {
-  isCompactionCommandMessage,
-  type ThreadGuestMessage,
-  type ThreadGuestShare,
-} from "@t3tools/contracts";
-import { LIVE_ACTIVITY_ROW_ID, type ThreadFeedEntry } from "../../lib/threadActivity";
+  LIVE_ACTIVITY_ROW_ID,
+  terminalAnswerIds,
+  type ThreadFeedEntry,
+} from "@t3tools/client-runtime/work-log/thread-feed";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { threadHasCaughtUpTo } from "@t3tools/client-runtime/state/threads";
 import { resolveUserMessageGrouping } from "@t3tools/client-runtime/user-message";
+import { mSource, msg } from "gt-react-native";
+
+import type { MessageResolver } from "../../i18n/messages";
 import type {
   AcknowledgedThreadMessage,
   QueuedThreadMessage,
@@ -66,6 +71,8 @@ export interface PendingFoldFeedEntry {
 export type ThreadFeedRow = PendingThreadFeedEntry | GuestPendingFeedEntry | PendingFoldFeedEntry;
 
 export type GroupedThreadFeedRow = ThreadFeedRow & {
+  readonly terminalAssistant: boolean;
+  readonly failedRun: boolean;
   readonly userMessageGrouping: ReturnType<typeof resolveUserMessageGrouping>;
 };
 
@@ -74,8 +81,17 @@ export function createThreadFeedGrouping() {
   const ungrouped = resolveUserMessageGrouping(undefined, undefined, undefined);
   return (
     feed: ReadonlyArray<ThreadFeedRow>,
-    options: { readonly workflowOpeningMessageId?: string; readonly setupAnchorIndex?: number },
+    options: {
+      readonly workflowOpeningMessageId?: string;
+      readonly setupAnchorIndex?: number;
+      readonly unfoldedFeed?: ReadonlyArray<ThreadFeedEntry>;
+      readonly failedRunIds?: ReadonlySet<RunId>;
+    },
   ): ReadonlyArray<GroupedThreadFeedRow> => {
+    // Folding can hide the last answer. Only that answer owns the response's footer.
+    const terminalAnswers = terminalAnswerIds(
+      options.unfoldedFeed ?? feed.filter((entry) => entry.type === "message"),
+    );
     const groupingMessage = (index: number) => {
       const entry = feed[index];
       return entry?.type === "message" &&
@@ -95,14 +111,23 @@ export function createThreadFeedGrouping() {
               index - 1 === options.setupAnchorIndex ? undefined : groupingMessage(index - 1),
               index === options.setupAnchorIndex ? undefined : groupingMessage(index + 1),
             );
+      const assistant =
+        entry.type === "message" && entry.message.role === "assistant" ? entry.message : null;
+      const terminalAssistant = assistant !== null && terminalAnswers.has(assistant.id);
+      const failedRun =
+        terminalAssistant &&
+        assistant.runId !== null &&
+        options.failedRunIds?.has(assistant.runId) === true;
       const previous = rows.get(entry);
       if (
-        previous?.userMessageGrouping.groupedWithPrevious === grouping.groupedWithPrevious &&
+        previous?.terminalAssistant === terminalAssistant &&
+        previous.failedRun === failedRun &&
+        previous.userMessageGrouping.groupedWithPrevious === grouping.groupedWithPrevious &&
         previous.userMessageGrouping.groupedWithNext === grouping.groupedWithNext &&
         previous.userMessageGrouping.continuesSteer === grouping.continuesSteer
       )
         return previous;
-      const row = { ...entry, userMessageGrouping: grouping };
+      const row = { ...entry, userMessageGrouping: grouping, terminalAssistant, failedRun };
       rows.set(entry, row);
       return row;
     });
@@ -113,10 +138,11 @@ export function createThreadFeedGrouping() {
 export function appendGuestPendingMessages(
   presentedFeed: ReadonlyArray<PendingThreadFeedEntry | PendingFoldFeedEntry>,
   share: ThreadGuestShare | null,
+  resolve: MessageResolver = mSource,
 ): ReadonlyArray<ThreadFeedRow> {
   const pending = share?.messages.filter((message) => message.status === "pending") ?? [];
   if (share === null || pending.length === 0) return presentedFeed;
-  const guestName = share.guestName ?? "Guest";
+  const guestName = share.guestName ?? resolve(msg("Guest"));
   return [
     ...presentedFeed,
     ...pending.map((message): GuestPendingFeedEntry => ({
@@ -179,7 +205,10 @@ export function appendAcceptedThreadMessages(
   acknowledged: ReadonlyArray<QueuedThreadMessage>,
   creation: QueuedThreadMessage | null,
 ): ReadonlyArray<PendingThreadFeedEntry> {
-  const accepted = creation === null ? acknowledged : [...acknowledged, creation];
+  const accepted =
+    creation === null || acknowledged.some((message) => message.messageId === creation.messageId)
+      ? acknowledged
+      : [...acknowledged, creation];
   if (accepted.length === 0) return feed;
   return appendPendingThreadMessages(feed, feed, accepted).map((entry) =>
     entry.pendingMessage ? { ...entry, acknowledged: true } : entry,
@@ -197,6 +226,7 @@ export function createPendingTurnAppender() {
   return (
     feed: ReadonlyArray<PendingThreadFeedEntry>,
     options: { readonly zen: boolean },
+    resolve: MessageResolver = mSource,
   ): ReadonlyArray<PendingThreadFeedEntry | PendingFoldFeedEntry> => {
     const last = feed.at(-1);
     if (
@@ -213,7 +243,7 @@ export function createPendingTurnAppender() {
     ) {
       return feed;
     }
-    const label = last.acknowledged ? "Starting…" : "Sending…";
+    const label = last.acknowledged ? resolve(msg("Starting…")) : resolve(msg("Sending…"));
     if (activity?.createdAt !== last.createdAt || activity.label !== label) {
       activity = {
         type: "thinking",

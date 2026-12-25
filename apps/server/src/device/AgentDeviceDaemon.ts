@@ -5,9 +5,11 @@ import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
-import { HttpClient } from "effect/http";
+import * as HttpClient from "effect/http/HttpClient";
 import * as ProcessRunner from "../processRunner.ts";
+import { ensureDeviceDirectory } from "./DeviceDirectory.ts";
 import * as DeviceHost from "./DeviceHost.ts";
+import { AGENT_DEVICE_VERSION } from "./DeviceToolchain.ts";
 
 const DAEMON_READY_TIMEOUT_MS = 30_000;
 const DAEMON_POLL_MS = 100;
@@ -16,6 +18,7 @@ export const AgentDeviceDaemonFile = Schema.Struct({
   httpPort: Schema.Int,
   token: Schema.String,
   pid: Schema.optional(Schema.Int),
+  processStartTime: Schema.optional(Schema.NullOr(Schema.String)),
   version: Schema.optional(Schema.String),
 });
 const decodeDaemonFile = Schema.decodeUnknownEffect(Schema.fromJsonString(AgentDeviceDaemonFile));
@@ -40,6 +43,8 @@ interface Tool {
 
 export const make = Effect.fn("AgentDeviceDaemon.make")(function* (options: {
   readonly hostId: string;
+  /** The T3 server's state directory, which contains `stateDir`. */
+  readonly serverStateDir: string;
   readonly stateDir: string;
   readonly environment: Effect.Effect<NodeJS.ProcessEnv>;
   readonly cwd?: string;
@@ -104,7 +109,18 @@ export const make = Effect.fn("AgentDeviceDaemon.make")(function* (options: {
     | DeviceHost.DeviceHostTimeoutError
     | DeviceHost.AgentDeviceStartError
   > {
-    yield* fs.makeDirectory(stateDir, { recursive: true }).pipe(Effect.ignore);
+    yield* ensureDeviceDirectory(options.serverStateDir, stateDir).pipe(
+      Effect.provideService(FileSystem.FileSystem, fs),
+      Effect.provideService(Path.Path, path),
+      Effect.mapError(
+        (cause) =>
+          new DeviceHost.DeviceHostError({
+            hostId,
+            step: "preparing the device state directory",
+            cause,
+          }),
+      ),
+    );
     const existing = yield* read().pipe(Effect.option);
     const toEndpoint = (
       file: typeof AgentDeviceDaemonFile.Type,
@@ -113,27 +129,40 @@ export const make = Effect.fn("AgentDeviceDaemon.make")(function* (options: {
       token: file.token,
       entryPath: tool.entryPath,
     });
-    if (existing._tag === "Some") {
-      const alive = yield* HttpClient.withScope(httpClient)
-        .get(`http://127.0.0.1:${existing.value.httpPort}/health`)
+    const answersHealth = (httpPort: number) =>
+      HttpClient.withScope(httpClient)
+        .get(`http://127.0.0.1:${httpPort}/health`)
         .pipe(
-          Effect.timeout(Duration.seconds(2)),
           Effect.flatMap((response) =>
             response.arrayBuffer.pipe(Effect.as(response.status === 200)),
           ),
+          Effect.timeout(Duration.seconds(2)),
           Effect.scoped,
           Effect.orElseSucceed(() => false),
         );
-      if (alive) return toEndpoint(existing.value);
-      yield* fs.remove(daemonFile, { force: true }).pipe(Effect.ignore);
+    if (existing._tag === "Some") {
+      const alive = yield* answersHealth(existing.value.httpPort);
+      const samePin =
+        existing.value.version === undefined || existing.value.version === AGENT_DEVICE_VERSION;
+      if (alive && samePin) return toEndpoint(existing.value);
+      // A live daemon from another pin may speak another RPC protocol. Keep its registration so
+      // the pinned CLI retires it, which that CLI does only while the daemon holds no work.
+      if (!alive) yield* fs.remove(daemonFile, { force: true }).pipe(Effect.ignore);
     }
     // No `daemon start` exists; `devices` is the cheapest command that starts and awaits it.
     const runResult = yield* invoke(tool, ["devices", "--json"], DAEMON_READY_TIMEOUT_MS).pipe(
       Effect.result,
     );
-    // Discovery may fail after startup; accept a published endpoint or preserve the CLI failure.
+    // A failed run can stop the previous daemon and leave its file. Keep that registration
+    // only while it still answers; a successful run has published the endpoint it reached.
     const started = yield* read().pipe(Effect.option);
-    if (started._tag === "Some") return toEndpoint(started.value);
+    if (started._tag === "Some") {
+      const runSucceeded =
+        runResult._tag === "Success" && !runResult.success.timedOut && runResult.success.code === 0;
+      if (runSucceeded || (yield* answersHealth(started.value.httpPort))) {
+        return toEndpoint(started.value);
+      }
+    }
     if (runResult._tag === "Failure") {
       return yield* new DeviceHost.DeviceHostError({
         hostId,
@@ -142,6 +171,17 @@ export const make = Effect.fn("AgentDeviceDaemon.make")(function* (options: {
       });
     }
     const result = runResult.success;
+    // The client waits for a registration that proves the daemon's identity; without a start
+    // time it never accepts the daemon, so name that instead of a bare timeout.
+    if (result.timedOut && started._tag === "Some" && !started.value.processStartTime?.trim()) {
+      return yield* new DeviceHost.AgentDeviceStartError({
+        hostId,
+        stateDir,
+        exitCode: null,
+        reason: "daemon_registration_unproven",
+        cause: result,
+      });
+    }
     if (result.timedOut) {
       return yield* new DeviceHost.DeviceHostTimeoutError({
         hostId,
