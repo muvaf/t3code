@@ -1,12 +1,13 @@
+import { msg, T, useGT, useMessages } from "gt-react";
 import { useState } from "react";
 import * as Schema from "effect/Schema";
 import * as Option from "effect/Option";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { LimrunDeviceHostConfig } from "@t3tools/contracts/device";
 import {
-  LimrunDeviceHostConfig,
   isSecretReference,
-  type EnvironmentId,
   type SettingsSecretValue,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/settingsSecretValue";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import {
@@ -28,6 +29,8 @@ export function LimrunDeviceHostEditor(props: {
   onSave: (host: LimrunDeviceHostConfig) => void;
   onClose: () => void;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const [draft, setDraft] = useState(props.host);
   const [key, setKey] = useState<SettingsSecretValue | undefined>(undefined);
   const [validKey, setValidKey] = useState(true);
@@ -48,15 +51,19 @@ export function LimrunDeviceHostEditor(props: {
     >
       <DialogPopup>
         <DialogHeader>
-          <DialogTitle>Limrun devices</DialogTitle>
+          <DialogTitle>
+            <T>Limrun devices</T>
+          </DialogTitle>
           <DialogDescription>
-            Run iOS simulators and Android emulators in Limrun. Stop devices when finished; each
-            also has a maximum duration.
+            <T>
+              Run iOS simulators and Android emulators in Limrun. Stop devices when finished; each
+              also has a maximum duration.
+            </T>
           </DialogDescription>
         </DialogHeader>
         <DialogPanel>
           <label className="block space-y-1 text-sm">
-            Name
+            <T>Name</T>
             <Input
               value={draft.label}
               onChange={(e) => setDraft({ ...draft, label: e.target.value })}
@@ -64,7 +71,9 @@ export function LimrunDeviceHostEditor(props: {
             />
           </label>
           <div className="space-y-1 text-sm">
-            <label htmlFor="limrun-key">API key</label>
+            <label htmlFor="limrun-key">
+              <T>API key</T>
+            </label>
             <SecretSourceInput
               id="limrun-key"
               sources={sources}
@@ -76,17 +85,17 @@ export function LimrunDeviceHostEditor(props: {
               onSecretChange={(value) => setKey(value ?? "")}
               onChange={(e) => setKey(e.target.value || undefined)}
               disabled={props.busy}
-              placeholder="LIMRUN_API_KEY on the server"
+              placeholder={gt`LIMRUN_API_KEY on the server`}
             />
             <Button variant="ghost" size="sm" onClick={() => setKey("")} disabled={props.busy}>
-              Clear saved key
+              <T>Clear saved key</T>
             </Button>
           </div>
           <label className="block space-y-1 text-sm">
-            Region
+            <T>Region</T>
             <Input
               value={draft.region}
-              placeholder="Automatic"
+              placeholder={gt`Automatic`}
               onChange={(e) => setDraft({ ...draft, region: e.target.value })}
               disabled={props.busy}
             />
@@ -95,16 +104,21 @@ export function LimrunDeviceHostEditor(props: {
             [
               {
                 field: "maxConcurrentSessions",
-                label: "Maximum concurrent devices",
+                label: msg("Maximum concurrent devices"),
                 min: 1,
                 max: 20,
               },
-              { field: "maxSessionMinutes", label: "Maximum duration (minutes)", min: 5, max: 240 },
-              { field: "idleMinutes", label: "Idle timeout (minutes)", min: 1, max: 60 },
+              {
+                field: "maxSessionMinutes",
+                label: msg("Maximum duration (minutes)"),
+                min: 5,
+                max: 240,
+              },
+              { field: "idleMinutes", label: msg("Idle timeout (minutes)"), min: 1, max: 60 },
             ] as const
           ).map(({ field, label, min, max }) => (
             <label key={field} className="block space-y-1 text-sm">
-              {label}
+              {m(label)}
               <Input
                 type="number"
                 min={min}
@@ -118,10 +132,10 @@ export function LimrunDeviceHostEditor(props: {
         </DialogPanel>
         <DialogFooter>
           <Button variant="outline" onClick={props.onClose} disabled={props.busy}>
-            Cancel
+            <T>Cancel</T>
           </Button>
           <Button disabled={!valid || props.busy} onClick={() => props.onSave(next)}>
-            Save
+            <T>Save</T>
           </Button>
         </DialogFooter>
       </DialogPopup>

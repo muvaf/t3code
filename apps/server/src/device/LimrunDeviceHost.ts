@@ -4,7 +4,7 @@ import {
   DeviceOperationError,
   type DeviceHostSummary,
   type LimrunDeviceHostConfig,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/device";
 import { deviceHostCatalog, type DeviceHostSession } from "@limrun/api/serve-sim-host";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -17,6 +17,7 @@ import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretReso
 import * as ServerConfig from "../config.ts";
 import * as AgentDeviceDaemon from "./AgentDeviceDaemon.ts";
 import { requireSettingsSecret } from "../secrets/settingsSecretValue.ts";
+import { ensureDeviceDirectory } from "./DeviceDirectory.ts";
 import * as DeviceHost from "./DeviceHost.ts";
 import * as LimrunApi from "./LimrunApi.ts";
 import type { AgentDeviceCli } from "./SimlockDeviceHost.ts";
@@ -72,7 +73,10 @@ export const make = Effect.fn("LimrunDeviceHost.make")(function* (
     new DeviceOperationError({ operation, reason: "request_failed", cause });
   const initialize = Effect.gen(function* () {
     if (hub) return hub;
-    yield* fs.makeDirectory(directory, { recursive: true });
+    yield* ensureDeviceDirectory(server.stateDir, directory).pipe(
+      Effect.provideService(FileSystem.FileSystem, fs),
+      Effect.provideService(Path.Path, path),
+    );
     const file = path.join(directory, "owner");
     const saved = yield* fs.readFileString(file).pipe(
       Effect.catchIf(
@@ -190,6 +194,7 @@ export const make = Effect.fn("LimrunDeviceHost.make")(function* (
             const cwd = context?.workspaceRoot ?? directory;
             const daemon = yield* AgentDeviceDaemon.make({
               hostId: config.id,
+              serverStateDir: server.stateDir,
               stateDir: dir,
               cwd,
               session: `t3-${session.slot}`,

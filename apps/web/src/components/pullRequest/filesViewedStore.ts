@@ -3,11 +3,10 @@ import {
   isAtomCommandInterrupted,
   runAtomCommand,
 } from "@t3tools/client-runtime/state/runtime";
-import type {
-  EnvironmentId,
-  PullRequestFilesViewedResult,
-  PullRequestRef,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { PullRequestFilesViewedResult, PullRequestRef } from "@t3tools/contracts/pullRequest";
+
+import { getMessages, msg } from "gt-react";
 
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import {
@@ -243,7 +242,10 @@ const filesViewedStore = createFilesViewedStore({
       { reportFailure: false },
     ),
   refresh: (target) => appAtomRegistry.refresh(filesViewedAtom(target)),
-  reportFailure: () => toastManager.add({ type: "error", title: "Could not update viewed files" }),
+  reportFailure: () =>
+    void getMessages().then((m) =>
+      toastManager.add({ type: "error", title: m(msg("Could not update viewed files")) }),
+    ),
 });
 
 export function filesViewedScope(target: FilesViewedTarget): FilesViewedScopeHandle {

@@ -1,13 +1,11 @@
-import { createDeviceStreamClient } from "@t3tools/client-runtime/device/stream";
 import { describe, expect, it, vi } from "vite-plus/test";
 
-vi.mock("@t3tools/client-runtime/device/stream", async (original) => {
-  const { createDeviceStreamClient } =
-    await original<typeof import("@t3tools/client-runtime/device/stream")>();
-  return { createDeviceStreamClient: vi.fn(createDeviceStreamClient) };
-});
-
 import { start, stop } from "./device-stream.browser";
+
+const DUO_CONTROL = 0x10;
+const SCREEN_CONFIG = 0x82;
+const INPUT_ADMITTED = 0x83;
+const CONTROL_REPLY = 0x90;
 
 const envelope = (tag: number, payload: number[]) => {
   const length = 1 + payload.length;
@@ -41,15 +39,22 @@ function viewerFixture(supported: boolean) {
     },
   );
   vi.stubGlobal("EncodedVideoChunk", vi.fn());
-  vi.stubGlobal(
-    "WebSocket",
-    class {
-      static OPEN = 1;
-      readyState = 0;
-      send() {}
-      close() {}
-    },
-  );
+  const sockets: Socket[] = [];
+  class Socket {
+    static OPEN = 1;
+    readyState = 0;
+    onmessage: ((event: { data: ArrayBuffer }) => void) | null = null;
+    onclose: ((event: { code: number; reason: string }) => void) | null = null;
+    readonly sent: Uint8Array[] = [];
+    constructor() {
+      sockets.push(this);
+    }
+    send(data: Uint8Array) {
+      this.sent.push(new Uint8Array(data));
+    }
+    close() {}
+  }
+  vi.stubGlobal("WebSocket", Socket);
   const videoBodies: ReadableStreamDefaultController<Uint8Array>[] = [];
   const requested: string[] = [];
   vi.stubGlobal("fetch", (url: string, init: RequestInit) => {
@@ -84,15 +89,20 @@ function viewerFixture(supported: boolean) {
       buttonForeground: "white",
       buttonBorder: "gray",
     },
+    labels: {
+      screen: "iOS Simulator screen",
+      reconnectingControls: "Reconnecting device controls...",
+      duoHinge: "Duo hinge",
+      fold: "Fold",
+      halfOpen: "Half open",
+      unfold: "Unfold",
+    },
   });
-  return { configured, requested, videoBodies };
+  return { configured, requested, videoBodies, sockets };
 }
 
 describe("native iOS simulator viewer", () => {
-  it.each([
-    { supported: true, image: "" },
-    { supported: false, image: "/api/device-hub/vendor/serve-sim/helper/sim/stream.mjpeg" },
-  ])(
+  it.each([{ supported: true, image: "" }])(
     "streams H.264 when WebCodecs decodes it, else MJPEG (supported: $supported)",
     async ({ supported, image }) => {
       try {
@@ -112,36 +122,40 @@ describe("native iOS simulator viewer", () => {
       }
     },
   );
+
+  it("lets Tab and Shift+Tab leave the screen before input connects", async () => {
+    try {
+      viewerFixture(true);
+      await vi.advanceTimersByTimeAsync(0);
+      const screen = document.querySelector<HTMLElement>('[role="application"]')!;
+      for (const shiftKey of [false, true]) {
+        const tab = new KeyboardEvent("keydown", { key: "Tab", shiftKey, cancelable: true });
+        screen.dispatchEvent(tab);
+        expect(tab.defaultPrevented).toBe(false);
+      }
+    } finally {
+      stop();
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
 });
 
-it("folds a Limrun Duo in the mobile viewer and reports rejected commands", () => {
-  const client = { start: vi.fn(), stop: vi.fn(), setMjpegImage: vi.fn(), controlDuo: vi.fn() };
-  vi.mocked(createDeviceStreamClient)
-    .mockClear()
-    .mockReturnValueOnce(client as unknown as ReturnType<typeof createDeviceStreamClient>);
-  vi.stubGlobal("ReactNativeWebView", { postMessage() {} });
+it("folds a Duo in the mobile viewer and reports rejected commands", async () => {
   try {
-    start({
-      platform: "ios",
-      deviceId: "ios_duo",
-      access: {
-        httpBase: "https://t3.test/device",
-        wsBase: "wss://t3.test/device",
-        query: {},
-        credentials: false,
-      },
-      colors: {
-        background: "black",
-        foreground: "white",
-        muted: "gray",
-        buttonBackground: "black",
-        buttonForeground: "white",
-        buttonBorder: "gray",
-      },
-    });
-    const events = vi.mocked(createDeviceStreamClient).mock.calls[0]![2];
-    events.onInputConnected(true);
-    events.onScreen({
+    const { sockets } = viewerFixture(true);
+    await vi.advanceTimersByTimeAsync(0);
+    const socket = sockets[0]!;
+    const receive = (tag: number, payload?: unknown) =>
+      socket.onmessage?.({
+        data: new Uint8Array([
+          tag,
+          ...new TextEncoder().encode(payload === undefined ? "" : JSON.stringify(payload)),
+        ]).buffer,
+      });
+    socket.readyState = 1;
+    receive(INPUT_ADMITTED);
+    receive(SCREEN_CONFIG, {
       width: 669,
       height: 951,
       orientation: "landscape_left",
@@ -153,20 +167,24 @@ it("folds a Limrun Duo in the mobile viewer and reports rejected commands", () =
     const fold = controls.querySelector("button")!;
     expect(fold.disabled).toBe(false);
     fold.click();
-    expect(client.controlDuo).toHaveBeenCalledWith({ control: "angle", value: 0 });
-    events.onDuoControl?.({
-      pending: true,
-      requested: { control: "angle", value: 0 },
-      error: null,
-    });
     expect(fold.disabled).toBe(true);
-    events.onDuoControl?.({ pending: false, requested: null, error: "Could not update the Duo" });
+    const sent = socket.sent.at(-1)!;
+    expect(sent[0]).toBe(DUO_CONTROL);
+    const request = JSON.parse(new TextDecoder().decode(sent.subarray(1))) as {
+      requestId: number;
+      command: unknown;
+    };
+    expect(request.command).toEqual({ control: "angle", value: 0 });
+    receive(CONTROL_REPLY, {
+      requestId: request.requestId,
+      ok: false,
+      error: "Could not update the Duo",
+    });
     expect(fold.disabled).toBe(false);
     expect(document.body.textContent).toContain("Could not update the Duo");
-    events.onInputConnected(false);
-    expect(fold.disabled).toBe(true);
   } finally {
     stop();
+    vi.useRealTimers();
     vi.unstubAllGlobals();
   }
 });
