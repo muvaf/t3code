@@ -17,6 +17,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import type { LimrunDeviceHostConfig } from "@t3tools/contracts/device";
 import * as ServerConfig from "../config.ts";
 import * as ProcessRunner from "../processRunner.ts";
+import { AGENT_DEVICE_VERSION } from "./DeviceToolchain.ts";
 import * as LimrunApi from "./LimrunApi.ts";
 import * as LimrunDeviceHost from "./LimrunDeviceHost.ts";
 
@@ -37,6 +38,8 @@ const fixture = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const removed: string[] = [];
   const commands: Array<ProcessRunner.ProcessRunInput> = [];
+  const plugins: Array<ProcessRunner.ProcessRunInput> = [];
+  const silentConnect = yield* Ref.make(false);
   const connections = new Set<string>();
   const sessions = new Map<string, DeviceHostSession>();
   const daemonHealthy = yield* Ref.make(true);
@@ -101,7 +104,22 @@ const fixture = Effect.gen(function* () {
   const runner = ProcessRunner.ProcessRunner.of({
     run: (input) =>
       Effect.gen(function* () {
+        const output = (stdout: string, code = 0) => ({
+          stdout,
+          stderr: "",
+          code: ChildProcessSpawner.ExitCode(code),
+          timedOut: false,
+          stdoutTruncated: false,
+          stderrTruncated: false,
+          stdoutInvalidUtf8: false,
+          stderrInvalidUtf8: false,
+        });
+        if (input.args[1] === "plugins") {
+          plugins.push(input);
+          return output("{}");
+        }
         commands.push(input);
+        if (input.args[1] === "connect" && (yield* Ref.get(silentConnect))) return output("");
         const directory = input.env!.AGENT_DEVICE_STATE_DIR!;
         const staleConnection =
           input.args[1] === "connect" &&
@@ -130,18 +148,12 @@ const fixture = Effect.gen(function* () {
             }),
           );
         }
-        return {
-          stdout: staleConnection
-            ? '{"error":{"code":"INVALID_ARGS","message":"A different remote connection is already active for this session."}}'
-            : "{}",
-          stderr: "",
-          code: ChildProcessSpawner.ExitCode(staleConnection ? 1 : 0),
-          timedOut: false,
-          stdoutTruncated: false,
-          stderrTruncated: false,
-          stdoutInvalidUtf8: false,
-          stderrInvalidUtf8: false,
-        };
+        return staleConnection
+          ? output(
+              '{"error":{"code":"INVALID_ARGS","message":"A different remote connection is already active for this session."}}',
+              1,
+            )
+          : output("{}");
       }).pipe(Effect.orDie),
   });
   const scope = yield* Scope.make();
@@ -198,6 +210,8 @@ const fixture = Effect.gen(function* () {
     ready,
     removed,
     commands,
+    plugins,
+    silentConnect,
     sessions,
     daemonHealthy,
     heartbeats,
@@ -306,6 +320,40 @@ describe("Limrun host binding", () => {
       }).pipe(Effect.scoped, Effect.provide(layer)),
   );
 
+  it.effect("installs the pinned Limrun plugin once, in T3's own agent-device home", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const template = (yield* f.ready.devices.list).devices.find((d) => d.platform === "ios")!;
+      const id = yield* f.ready.devices.boot(template);
+      yield* f.ready.devices.agentEndpoint!(id);
+      yield* Ref.set(f.daemonHealthy, false);
+      yield* f.ready.devices.agentEndpoint!(id);
+      expect(f.plugins.map((command) => command.args)).toEqual([
+        [
+          "/agent/main.mjs",
+          "plugins",
+          "add",
+          `@agent-device/limrun@${AGENT_DEVICE_VERSION}`,
+          "--json",
+        ],
+      ]);
+      const home = f.plugins[0]!.env!.AGENT_DEVICE_HOME!;
+      expect(home.startsWith((yield* ServerConfig.ServerConfig).baseDir)).toBe(true);
+      for (const command of f.commands) expect(command.env?.AGENT_DEVICE_HOME).toBe(home);
+    }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
+
+  it.effect("fails instead of booting when connect ends without a result", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const template = (yield* f.ready.devices.list).devices.find((d) => d.platform === "ios")!;
+      const id = yield* f.ready.devices.boot(template);
+      yield* Ref.set(f.silentConnect, true);
+      expect((yield* f.ready.devices.agentEndpoint!(id).pipe(Effect.result))._tag).toBe("Failure");
+      expect(f.commands.map((command) => command.args[1])).toEqual(["devices", "connect"]);
+    }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
+
   it.effect("isolates attached agent credentials and proxies only owned instances", () =>
     Effect.gen(function* () {
       const f = yield* fixture;
@@ -318,6 +366,7 @@ describe("Limrun host binding", () => {
       expect(env.LIMRUN_API_KEY).toBeUndefined();
       expect(env.LIM_IOS_INSTANCE_TOKEN).toBeUndefined();
       expect(env.AGENT_DEVICE_DAEMON_BASE_URL).toBeUndefined();
+      expect(Object.keys(env)).toContain("LIMRUN_API_KEY");
       expect(env.LIM_ANDROID_INSTANCE_TOKEN).toBe(`token-${id}`);
       expect(env.LIM_ANDROID_INSTANCE_ADB_URL).toContain(id);
       expect(

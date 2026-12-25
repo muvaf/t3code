@@ -17,7 +17,9 @@ import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretReso
 import * as ServerConfig from "../config.ts";
 import * as AgentDeviceDaemon from "./AgentDeviceDaemon.ts";
 import { requireSettingsSecret } from "../secrets/settingsSecretValue.ts";
+import * as ProcessRunner from "../processRunner.ts";
 import { ensureDeviceDirectory } from "./DeviceDirectory.ts";
+import { ensureAgentDevicePlugin } from "./DeviceToolchain.ts";
 import * as DeviceHost from "./DeviceHost.ts";
 import * as LimrunApi from "./LimrunApi.ts";
 import type { AgentDeviceCli } from "./SimlockDeviceHost.ts";
@@ -50,6 +52,7 @@ export const make = Effect.fn("LimrunDeviceHost.make")(function* (
   const path = yield* Path.Path;
   const server = yield* ServerConfig.ServerConfig;
   const environment = yield* HostProcess.Environment;
+  const runner = yield* ProcessRunner.ProcessRunner;
   const secrets = yield* SecretResolver.SecretResolver;
   const nodeContext =
     yield* Effect.context<Effect.Services<ReturnType<typeof resolveNodeExecutable>>>();
@@ -62,6 +65,7 @@ export const make = Effect.fn("LimrunDeviceHost.make")(function* (
   let hub: LimrunApi.Host | undefined;
   let ready: DeviceHost.DeviceHostReady | null = null;
   let cli: { nodePath: string; entryPath: string } | undefined;
+  let agentHome: string | undefined;
   const unavailable = (reason: string, cause?: unknown) =>
     new DeviceHostUnavailableError({
       hostId: config.id,
@@ -128,7 +132,15 @@ export const make = Effect.fn("LimrunDeviceHost.make")(function* (
       ),
     );
   const startAgent = Effect.fn("LimrunDeviceHost.startAgent")(function* (item: Running) {
-    if (!cli) cli = yield* agentCli;
+    if (!cli) {
+      const tool = yield* agentCli;
+      agentHome = yield* ensureAgentDevicePlugin(server.baseDir, tool, "limrun").pipe(
+        Effect.provideService(FileSystem.FileSystem, fs),
+        Effect.provideService(Path.Path, path),
+        Effect.provideService(ProcessRunner.ProcessRunner, runner),
+      );
+      cli = tool;
+    }
     const daemon = yield* item.daemon.start(cli);
     if (item.endpoint?.baseUrl === daemon.baseUrl && item.endpoint.token === daemon.token)
       return item.endpoint;
@@ -198,16 +210,19 @@ export const make = Effect.fn("LimrunDeviceHost.make")(function* (
               stateDir: dir,
               cwd,
               session: `t3-${session.slot}`,
-              environment: Effect.succeed({
+              environment: Effect.sync(() => ({
+                // The runner adds these to T3's own environment, so undefined is what removes a name.
                 ...Object.fromEntries(
-                  Object.entries(environment).filter(
-                    ([name]) =>
-                      !/^(AGENT_DEVICE_|LIM_IOS_|LIM_ANDROID_|LIMRUN_|LIM_API_KEY$)/.test(name),
-                  ),
+                  Object.keys(environment)
+                    .filter((name) =>
+                      /^(AGENT_DEVICE_|LIM_IOS_|LIM_ANDROID_|LIMRUN_|LIM_API_KEY$)/.test(name),
+                    )
+                    .map((name) => [name, undefined]),
                 ),
                 ELECTRON_RUN_AS_NODE: "1",
+                AGENT_DEVICE_HOME: agentHome,
                 ...session.agentEnv,
-              }),
+              })),
             }).pipe(Effect.provide(daemonContext));
             const item: Running = { session, platform: session.platform, dir, cwd, daemon };
             live.set(session.id, item);

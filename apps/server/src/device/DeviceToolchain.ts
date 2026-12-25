@@ -209,6 +209,64 @@ export const ensureDeviceHub = (baseDir: string) =>
 export const ensureAgentDevice = (baseDir: string) =>
   ensureTool(baseDir, AGENT_DEVICE_SPEC, (paths) => paths.agentDevice);
 
+/**
+ * agent-device ships each device cloud as a plugin, stored in AGENT_DEVICE_HOME. T3 keeps its own
+ * home per agent-device version, so it neither uses nor changes the user's `~/.agent-device`.
+ */
+export const ensureAgentDevicePlugin = Effect.fn("DeviceToolchain.ensureAgentDevicePlugin")(
+  function* (
+    baseDir: string,
+    tool: { readonly nodePath: string; readonly entryPath: string },
+    plugin: string,
+  ) {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const runner = yield* ProcessRunner.ProcessRunner;
+    const name = `@${AGENT_DEVICE_PACKAGE}/${plugin}`;
+    const home = path.join(
+      baseDir,
+      "tools",
+      `${AGENT_DEVICE_PACKAGE}-${plugin}`,
+      AGENT_DEVICE_VERSION,
+    );
+    const sentinel = path.join(home, ".install-complete");
+    const fail = (step: string) => (cause: unknown) =>
+      new DeviceToolchainInstallError({ tool: name, step, cause });
+    return yield* installLock.withPermit(
+      Effect.gen(function* () {
+        if (yield* fs.exists(sentinel).pipe(Effect.orElseSucceed(() => false))) return home;
+        yield* fs
+          .makeDirectory(home, { recursive: true })
+          .pipe(Effect.mapError(fail("preparing the install directory")));
+        const result = yield* runner
+          .run({
+            command: tool.nodePath,
+            args: [tool.entryPath, "plugins", "add", `${name}@${AGENT_DEVICE_VERSION}`, "--json"],
+            env: {
+              AGENT_DEVICE_HOME: home,
+              AGENT_DEVICE_STATE_DIR: path.join(home, "state"),
+              AGENT_DEVICE_NO_UPDATE_NOTIFIER: "1",
+              ELECTRON_RUN_AS_NODE: "1",
+            },
+            timeout: INSTALL_TIMEOUT,
+          })
+          .pipe(Effect.mapError(fail("adding the plugin")));
+        if (result.code !== 0)
+          return yield* new DeviceToolchainInstallError({
+            tool: name,
+            step: "adding the plugin",
+            exitCode: Number(result.code),
+            cause: result,
+          });
+        yield* fs
+          .writeFileString(sentinel, `${AGENT_DEVICE_VERSION}\n`)
+          .pipe(Effect.mapError(fail("recording the completed install")));
+        return home;
+      }),
+    );
+  },
+);
+
 const isToolInstalled = Effect.fn("DeviceToolchain.isToolInstalled")(function* (
   baseDir: string,
   spec: ToolSpec,

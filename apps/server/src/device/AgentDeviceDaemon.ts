@@ -123,6 +123,14 @@ export const make = Effect.fn("AgentDeviceDaemon.make")(function* (options: {
         step: "running agent-device",
         cause: result,
       });
+    // agent-device 0.22.0 exits 0 and prints nothing when `connect` cannot reach the instance. Going
+    // on would let the next command pick one of this machine's own simulators.
+    if (!result.stdout.trim())
+      return yield* new DeviceHost.DeviceHostError({
+        hostId,
+        step: "running agent-device",
+        cause: "agent-device ended without a result",
+      });
     return result;
   });
   const start = Effect.fn("AgentDeviceDaemon.start")(function* (
