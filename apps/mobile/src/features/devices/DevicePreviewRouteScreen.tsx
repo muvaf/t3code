@@ -101,6 +101,7 @@ export function DevicePreviewScreen({
   const foreground = useAppForeground();
   const [selectedKey, setSelectedKey] = useState<string | null>(initialDeviceKey ?? null);
   const [inputConnected, setInputConnected] = useState(false);
+  const [sound, setSound] = useState<boolean | null>(null);
   const gt = useGT();
   const [streamAttempt, setStreamAttempt] = useState(0);
   const [shuttingDown, setShuttingDown] = useState(false);
@@ -242,6 +243,16 @@ export function DevicePreviewScreen({
           },
         ]
       : []),
+    ...(sound === null
+      ? []
+      : [
+          {
+            id: "sound",
+            title: gt`Device sound`,
+            selected: sound,
+            onPress: () => streamRef.current?.toggleSound(),
+          },
+        ]),
     {
       id: "shutdown",
       title: shuttingDown ? gt`Shutting down…` : gt`Shut down device`,
@@ -301,6 +312,7 @@ export function DevicePreviewScreen({
           preview={preview}
           streamRef={streamRef}
           onInputConnected={onInputConnected}
+          onSound={setSound}
         />
       ) : (
         <View className="flex-1 items-center justify-center gap-4 px-6">
@@ -393,11 +405,13 @@ function OpenDevicePreview({
   preview,
   streamRef,
   onInputConnected,
+  onSound,
 }: {
   readonly environmentId: EnvironmentId;
   readonly preview: ThreadDevicePreview;
   readonly streamRef: RefObject<DeviceStreamRef | null>;
   readonly onInputConnected: (connected: boolean) => Promise<void>;
+  readonly onSound: (on: boolean | null) => void;
 }) {
   const { session } = preview;
   const { themeVariables } = useAppearancePreferences();
@@ -422,6 +436,7 @@ function OpenDevicePreview({
       }}
       onUnauthorized={onUnauthorized}
       onInputConnected={onInputConnected}
+      onSound={onSound}
     />
   ) : (
     <View className="flex-1 items-center justify-center gap-4 px-6">

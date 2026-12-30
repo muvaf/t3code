@@ -37,12 +37,15 @@ export interface DeviceStreamRef {
   readonly back: () => void;
   readonly appSwitcher: () => void;
   readonly rotate: () => void;
+  readonly toggleSound: () => void;
 }
 
 type NativeStreamBridge = {
   readonly ref?: Ref<DeviceStreamRef>;
   readonly onUnauthorized: () => void;
   readonly onInputConnected: (connected: boolean) => void;
+  /** Whether the device's sound is on, or null when it sends none. */
+  readonly onSound: (on: boolean | null) => void;
 };
 
 export function DeviceStreamWebView({
@@ -54,6 +57,7 @@ export function DeviceStreamWebView({
   colors,
   onUnauthorized,
   onInputConnected,
+  onSound,
 }: Omit<DeviceStreamConfiguration, "labels"> & NativeStreamBridge) {
   const resolve = useMessages();
   const [attempt, setAttempt] = useState(0);
@@ -82,6 +86,7 @@ export function DeviceStreamWebView({
       background={colors.background}
       onUnauthorized={onUnauthorized}
       onInputConnected={onInputConnected}
+      onSound={onSound}
       onRetry={() => {
         processRetried.current = false;
         setAttempt((current) => current + 1);
@@ -158,6 +163,7 @@ function DeviceStreamDocumentView(
       active.current = false;
       run.current?.("window.T3DeviceStream?.stop();");
       handlers.current.onInputConnected(false);
+      handlers.current.onSound(null);
     };
   }, []);
 
@@ -179,6 +185,7 @@ function DeviceStreamDocumentView(
     back: () => command("back"),
     appSwitcher: () => command("appSwitcher"),
     rotate: () => command("rotate"),
+    toggleSound: () => command("toggleSound"),
   }));
 
   const processTerminated = () => {
@@ -213,6 +220,7 @@ function DeviceStreamDocumentView(
           const message = deviceStreamMessage(data);
           if (message?.type === "unauthorized") handlers.current.onUnauthorized();
           else if (message?.type === "input") handlers.current.onInputConnected(message.connected);
+          else if (message?.type === "sound") handlers.current.onSound(message.on);
           else if (message?.type === "retry") onRetry();
           else if (message?.type === "status") {
             clearBootstrapTimer();

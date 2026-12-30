@@ -75,6 +75,7 @@ export interface DeviceViewControls {
   readonly showFlat: () => void;
   readonly resetView: () => void;
   readonly foldingControls?: ReactNode;
+  readonly sound: { readonly on: boolean; readonly toggle: () => void } | null;
   readonly keyboard: { readonly attached: boolean; readonly toggle: () => void } | null;
   readonly handle: DeviceStreamHandle | null;
 }
@@ -303,6 +304,13 @@ export function DeviceStreamView(props: {
                   }}
                 />
               ) : null,
+            sound:
+              client && session && session.state.sound !== null
+                ? {
+                    on: session.state.sound,
+                    toggle: () => client.setSound(!session.state.sound),
+                  }
+                : null,
             keyboard:
               showPhone && keyboardSource
                 ? {

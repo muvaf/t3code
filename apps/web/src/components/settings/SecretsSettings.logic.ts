@@ -1,4 +1,8 @@
-import { EasDeviceHostConfig, SimlockDeviceHostConfig } from "@t3tools/contracts/device";
+import {
+  EasDeviceHostConfig,
+  LimrunDeviceHostConfig,
+  SimlockDeviceHostConfig,
+} from "@t3tools/contracts/device";
 import {
   type ServerSettings,
   TextGeneratorConfig,
@@ -27,6 +31,7 @@ type SecretUseSettings = Pick<
   | "usageLimitSources"
   | "textGenerators"
   | "easDeviceHosts"
+  | "limrunDeviceHosts"
   | "simlockDeviceHosts"
   | "cloudSpeechCredentials"
 >;
@@ -112,6 +117,9 @@ export function secretProviderUses(
     ),
     ...settings.easDeviceHosts.flatMap((host) =>
       uses({ settingsSchema: EasDeviceHostConfig }, `eas:${host.id}`, host.label, host),
+    ),
+    ...settings.limrunDeviceHosts.flatMap((host) =>
+      uses({ settingsSchema: LimrunDeviceHostConfig }, `limrun:${host.id}`, host.label, host),
     ),
     ...settings.simlockDeviceHosts.flatMap((host) =>
       uses({ settingsSchema: SimlockDeviceHostConfig }, `simlock:${host.id}`, host.label, host),

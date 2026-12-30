@@ -44,12 +44,15 @@ export interface DeviceStreamRef {
   back: () => void;
   appSwitcher: () => void;
   rotate: () => void;
+  toggleSound: () => void;
 }
 
 type NativeStreamBridge = {
   readonly ref?: Ref<DeviceStreamRef>;
   readonly onUnauthorized: () => Promise<void>;
   readonly onInputConnected: (connected: boolean) => Promise<void>;
+  /** Whether the device's sound is on, or null when it sends none. */
+  readonly onSound: (on: boolean | null) => void;
 };
 
 export function DeviceStreamWebView({
@@ -79,6 +82,7 @@ export function DeviceStreamWebView({
       background={props.colors.background}
       onUnauthorized={props.onUnauthorized}
       onInputConnected={props.onInputConnected}
+      onSound={props.onSound}
       onRetry={() => {
         processRetried.current = false;
         setAttempt((attempt) => attempt + 1);
@@ -105,6 +109,7 @@ function DeviceStreamDocumentView({
   background,
   onUnauthorized,
   onInputConnected,
+  onSound,
   onRetry,
   onStreaming,
   onRecoverProcess,
@@ -141,7 +146,10 @@ function DeviceStreamDocumentView({
   const bootstrapTimedOut = useEffectEvent(() =>
     fail(m(msg("Device viewer could not start. Reconnect to try again."))),
   );
-  const resetInput = useEffectEvent(() => void onInputConnected(false));
+  const resetInput = useEffectEvent(() => {
+    void onInputConnected(false);
+    onSound(null);
+  });
   // The stream lives exactly as long as this view.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- starts the bootstrap timeout and stops the WebView device stream when this view unmounts
   useLayoutEffect(() => {
@@ -175,6 +183,7 @@ function DeviceStreamDocumentView({
     back: () => command("back"),
     appSwitcher: () => command("appSwitcher"),
     rotate: () => command("rotate"),
+    toggleSound: () => command("toggleSound"),
   }));
   const processTerminated = () => {
     if (!active.current || failed.current) return;
@@ -190,6 +199,8 @@ function DeviceStreamDocumentView({
         scrollEnabled={false}
         bounces={false}
         mixedContentMode="always"
+        allowsInlineMediaPlayback
+        mediaPlaybackRequiresUserAction={false}
         allowUniversalAccessFromFileURLs
         contentInsetAdjustmentBehavior="never"
         setSupportMultipleWindows={false}
@@ -206,6 +217,7 @@ function DeviceStreamDocumentView({
           const message = deviceStreamMessage(event.nativeEvent.data);
           if (message?.type === "unauthorized") void onUnauthorized();
           else if (message?.type === "input") void onInputConnected(message.connected);
+          else if (message?.type === "sound") onSound(message.on);
           else if (message?.type === "retry") onRetry();
           else if (message?.type === "status") {
             clearBootstrapTimer();

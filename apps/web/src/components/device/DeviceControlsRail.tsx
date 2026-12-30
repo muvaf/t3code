@@ -17,6 +17,8 @@ import {
   X,
   MoonIcon,
   SunIcon,
+  Volume2,
+  VolumeX,
 } from "lucide-react";
 import { T, useGT, useMessages, msg } from "gt-react";
 import type { ReactNode } from "react";
@@ -54,7 +56,8 @@ export function DeviceControlsRail(props: {
   const popupSide = "left";
   const settings = controls.detail?.settings;
   const inputDisabled = !handle?.inputConnected;
-  const runsHostCommands = props.hostKind === "local" || props.hostKind === "ssh";
+  const runsHostCommands =
+    props.hostKind === "local" || props.hostKind === "ssh" || props.hostKind === "limrun";
   const nextAppearance = settings?.appearance === "dark" ? "light" : "dark";
   const gt = useGT();
   const m = useMessages();
@@ -201,6 +204,16 @@ export function DeviceControlsRail(props: {
               <SlidersHorizontal />
             </RailButton>
           </>
+        ) : null}
+        {view.sound ? (
+          <RailButton
+            tooltipSide={popupSide}
+            label={view.sound.on ? gt`Mute device sound` : gt`Play device sound`}
+            disabled={!view.streaming}
+            onClick={view.sound.toggle}
+          >
+            {view.sound.on ? <Volume2 /> : <VolumeX />}
+          </RailButton>
         ) : null}
         {props.hostKind === "simlock" ? null : (
           <RailButton

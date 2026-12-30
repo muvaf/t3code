@@ -25,6 +25,8 @@ export interface DeviceStreamState {
   readonly mjpegGeneration: number;
   readonly input: { readonly connected: boolean; readonly detail?: string };
   readonly duoControl: DuoControlState;
+  /** Null when the host sends no sound. */
+  readonly sound: boolean | null;
   readonly phoneUnavailable: boolean;
 }
 
@@ -62,6 +64,7 @@ export const IDLE_DEVICE_STREAM_STATE: DeviceStreamState = {
   mjpegGeneration: 0,
   input: { connected: false },
   duoControl: { pending: false, requested: null, error: null },
+  sound: null,
   phoneUnavailable: false,
 };
 
@@ -109,6 +112,7 @@ export const deviceStreamSessionAtom = Atom.family((key: DeviceStreamKey) =>
         onCanvasVideo: () => update({ mjpegUrl: null }),
         onInputConnected: (connected, detail) =>
           update({ input: { connected, ...(detail ? { detail } : {}) } }),
+        onSound: (sound) => update({ sound }),
       },
       key.resolve,
     );

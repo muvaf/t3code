@@ -31,7 +31,7 @@ When an agent opens a device, it floats over chat by default (disable **Settings
 
 ## Remote connections
 
-Device video streams through the environment server (works over LAN, Tailscale, and T3 Connect). Live video requires HTTPS or `localhost`—plain HTTP remote origins fall back to still images on iOS and disable video on Android (except Expo Simulators).
+Device video streams through the environment server (works over LAN, Tailscale, and T3 Connect). Live video requires HTTPS or `localhost`—plain HTTP remote origins fall back to still images on iOS and disable video on Android (except Expo Simulators and Limrun).
 
 ## SSH device hosts
 
@@ -42,6 +42,18 @@ Use simulators/emulators on another macOS or Linux machine (e.g., a Mac build ho
 3. First listing installs pinned device helpers on the SSH host.
 
 > Note: Remote simulators cannot reach `localhost` dev servers (like Metro) on your main host without port forwarding or a reachable network address.
+
+## Limrun cloud devices
+
+Run iOS simulators and Android emulators in [Limrun](https://limrun.com) without a Mac or an Android SDK of your own:
+
+1. Open **Settings → Devices → Add source → Limrun** and enter an API key, or set `LIMRUN_API_KEY` on the environment server. Choose a region, how many devices may run at once, and time limits.
+2. Open an iPhone, iPhone Duo, or iPad, or an Android 14 to 17 phone, foldable, or tablet from the Device panel. Fold an iPhone Duo or Android foldable from the toolbar; the Duo's hinge also pinches in **3D view**, without laptop and tent stances.
+3. Power off a device when finished, because it bills your Limrun account until it stops. Closing its tab only stops watching it.
+
+- You hear an iOS simulator's sound; mute it from the toolbar, or from the device menu on mobile. When an app in the simulator uses the microphone or camera, your browser asks to share yours. Android emulators send video only.
+- Video, sound, microphone, and camera use WebRTC, so the browser must also reach the media addresses Limrun supplies.
+- Removing the source or turning off **Use devices** ends its devices, and the time limits end them if T3 Code loses its connection.
 
 ## Simlock hosts
 

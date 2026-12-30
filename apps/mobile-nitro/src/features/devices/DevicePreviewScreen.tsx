@@ -62,6 +62,7 @@ export function DevicePreviewScreen(props?: { readonly inspector?: DevicePreview
 
   const [selectedKey, setSelectedKey] = useState<string | null>(deviceKey ?? null);
   const [inputConnected, setInputConnected] = useState(false);
+  const [sound, setSound] = useState<boolean | null>(null);
   const [streamAttempt, setStreamAttempt] = useState(0);
   const [shuttingDown, setShuttingDown] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(true);
@@ -205,6 +206,9 @@ export function DevicePreviewScreen(props?: { readonly inspector?: DevicePreview
           },
         ]
       : []),
+    ...(sound === null
+      ? []
+      : [{ id: "sound", title: m(msg("Device sound")), group: "", on: sound }]),
     {
       id: "shutdown",
       title: shuttingDown ? m(msg("Shutting down…")) : m(msg("Shut down device")),
@@ -265,6 +269,9 @@ export function DevicePreviewScreen(props?: { readonly inspector?: DevicePreview
       case "rotate":
         streamRef.current?.rotate();
         return;
+      case "sound":
+        streamRef.current?.toggleSound();
+        return;
       case "shutdown":
         void shutDownDevice();
         return;
@@ -282,6 +289,7 @@ export function DevicePreviewScreen(props?: { readonly inspector?: DevicePreview
           preview={preview}
           streamRef={streamRef}
           onInputConnected={onInputConnected}
+          onSound={setSound}
         />
       ) : (
         <View
@@ -401,11 +409,13 @@ function OpenDevicePreview({
   preview,
   streamRef,
   onInputConnected,
+  onSound,
 }: {
   readonly environmentId: EnvironmentId;
   readonly preview: ThreadDevicePreview;
   readonly streamRef: RefObject<DeviceStreamRef | null>;
   readonly onInputConnected: (connected: boolean) => void;
+  readonly onSound: (on: boolean | null) => void;
 }) {
   const { session, serveSimOnly } = preview;
   const theme = useTheme();
@@ -429,6 +439,7 @@ function OpenDevicePreview({
       }}
       onUnauthorized={refresh}
       onInputConnected={onInputConnected}
+      onSound={onSound}
     />
   ) : (
     <View

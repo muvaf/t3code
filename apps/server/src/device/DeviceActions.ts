@@ -448,7 +448,17 @@ const runAndroid = Effect.fn("DeviceActions.runAndroid")(function* (
       return;
     case "launchApp":
       yield* shell(
-        ["monkey", "-p", input.appId, "-c", "android.intent.category.LAUNCHER", "1"],
+        // Without --pct-syskeys 0, monkey refuses to run on a device that has no physical keys.
+        [
+          "monkey",
+          "--pct-syskeys",
+          "0",
+          "-p",
+          input.appId,
+          "-c",
+          "android.intent.category.LAUNCHER",
+          "1",
+        ],
         "launch",
       );
       return;

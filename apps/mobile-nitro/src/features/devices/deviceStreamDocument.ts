@@ -63,6 +63,13 @@ export function deviceStreamMessage(data: string) {
       return { type: message.type, connected: message.connected } as const;
     }
     if (
+      message.type === "sound" &&
+      "on" in message &&
+      (message.on === null || typeof message.on === "boolean")
+    ) {
+      return { type: message.type, on: message.on } as const;
+    }
+    if (
       message.type === "status" &&
       "status" in message &&
       (message.status === "connecting" ||

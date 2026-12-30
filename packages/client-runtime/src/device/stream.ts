@@ -10,6 +10,7 @@ import * as Schema from "effect/Schema";
 import * as Option from "effect/Option";
 import { createCanvasFrameSink, type DeviceFrameSink } from "./frame.ts";
 import { type DeviceHubAccess, withDeviceHubQuery } from "./hubAccess.ts";
+import { createDeviceMedia } from "./media.ts";
 import type { DevicePlatform } from "@t3tools/contracts/device";
 import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
@@ -67,6 +68,7 @@ const webRtcSettingsSchema = Schema.Struct({
   transport: Schema.optionalKey(Schema.Unknown),
   iceServers: Schema.optionalKey(Schema.Array(iceServerSchema)),
   iceTransportPolicy: Schema.optionalKey(Schema.Literals(["all", "relay"])),
+  media: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 // serve-sim reports its stream settings as `streamSettings` (Expo) or `stream`.
 const serveSimApiSchema = Schema.Struct({
@@ -115,6 +117,8 @@ export interface DeviceStreamEvents {
    */
   readonly onCanvasVideo?: () => void;
   readonly onInputConnected: (connected: boolean, detail?: string) => void;
+  /** Whether the device's sound is on, or null when the host sends none. */
+  readonly onSound?: (on: boolean | null) => void;
 }
 
 export interface DeviceStreamTarget {
@@ -331,6 +335,7 @@ export interface DeviceStreamClient {
   readonly controlDuo: (command: DuoCommand) => void;
   readonly setDuoPanels: (panels: DuoPanelSinks | null) => void;
   readonly sendRawTouch: (phase: "begin" | "move" | "end", x: number, y: number) => void;
+  readonly setSound: (on: boolean) => void;
 }
 
 const HID_USAGE_BY_CODE: Readonly<Record<string, number>> = {
@@ -493,6 +498,14 @@ export function createDeviceStreamClient(
       if (!state.pending) pendingOrientation = null;
       events.onDuoControl?.(state);
     },
+  });
+  const media = createDeviceMedia({
+    send(message) {
+      if (stopped || !iosInputAdmitted || socket?.readyState !== WebSocket.OPEN) return false;
+      socket.send(message);
+      return true;
+    },
+    onSound: (on) => events.onSound?.(on),
   });
   const videoPath = `/helper/${device}${target.panelId ? `/panel/${target.panelId}` : ""}/stream.avcc`;
 
@@ -749,7 +762,7 @@ export function createDeviceStreamClient(
         return;
       }
       if (response.status === 401 || response.status === 403) return handleUnauthorized();
-      if (response.status === 409 && !target.panelId) {
+      if (response.status === 409) {
         const locked = decodeTransportLocked(await response.json().catch(() => null));
         if (Option.isSome(locked)) {
           if (!isCurrent()) return;
@@ -925,12 +938,17 @@ export function createDeviceStreamClient(
   };
 
   const webRtcUrl = (action: "offer" | "close") =>
-    httpUrl(avcc ? `/helper/${device}/webrtc/${action}` : `/webrtc/${action}?device=${device}`);
+    httpUrl(
+      avcc
+        ? `/helper/${device}/webrtc/${action}${target.panelId ? `?panel=${target.panelId}` : ""}`
+        : `/webrtc/${action}?device=${device}`,
+    );
 
   const closePeer = () => {
     const current = peer;
     if (!current) return;
     peer = null;
+    media.peerClosed();
     current.connection.close();
     current.video.srcObject = null;
     current.video.remove();
@@ -1012,17 +1030,21 @@ export function createDeviceStreamClient(
     const transceiver = connection.addTransceiver("video", { direction: "recvonly" });
     const codecs = RTCRtpReceiver.getCapabilities("video")?.codecs ?? [];
     if (codecs.length > 0) {
-      // serve-sim encodes H.264; other codecs stay as fallbacks it may refuse.
-      transceiver.setCodecPreferences([
-        ...codecs.filter((codec) => codec.mimeType.toLowerCase() === "video/h264"),
-        ...codecs.filter((codec) => codec.mimeType.toLowerCase() !== "video/h264"),
-      ]);
+      // Hosts that encode H.265 send a sharper picture at the same bitrate. serve-sim and serve-emu
+      // take H.264 from anywhere in the list, and other codecs stay as fallbacks.
+      const rank = (codec: RTCRtpCodec) => {
+        const index = ["video/h265", "video/h264"].indexOf(codec.mimeType.toLowerCase());
+        return index < 0 ? 2 : index;
+      };
+      transceiver.setCodecPreferences([...codecs].sort((a, b) => rank(a) - rank(b)));
     }
+    if (avcc && !target.videoOnly) media.offer(connection, current.sessionId, settings.media ?? []);
     connection.ontrack = (event) => {
-      if (!isCurrent()) return;
+      // Sound comes in the screen's stream, which the video already plays.
+      if (!isCurrent() || event.track.kind === "audio") return;
       iceGatheringDeadlineMs = ICE_GATHERING_TIMEOUT_MS;
       video.srcObject = event.streams[0] ?? new MediaStream([event.track]);
-      void video.play().catch(() => {});
+      media.play(video);
       video.requestVideoFrameCallback(presentFrame);
     };
     connection.onconnectionstatechange = () => {
@@ -1086,6 +1108,7 @@ export function createDeviceStreamClient(
       if (Option.isNone(answer))
         return retry(resolve(msg("Device stream returned an invalid answer. Retrying…")));
       await connection.setRemoteDescription(answer.value);
+      if (isCurrent()) media.answered();
     } catch (cause) {
       retry((cause as Error).message);
     }
@@ -1201,11 +1224,13 @@ export function createDeviceStreamClient(
     };
     ws.onmessage = (event) => {
       if (stopped || socket !== ws) return;
+      if (typeof event.data === "string") return media.receive(event.data);
       if (!(event.data instanceof ArrayBuffer)) return;
       const bytes = new Uint8Array(event.data);
       if (socket !== ws || stopped || bytes.length < 1) return;
       if (bytes[0] === IOS_TAG_INPUT_ADMITTED) {
         iosInputAdmitted = true;
+        media.socketOpened();
         events.onInputConnected(!iosInputUnavailable);
         return;
       }
@@ -1256,6 +1281,7 @@ export function createDeviceStreamClient(
       if (socket !== ws) return;
       socket = null;
       iosInputAdmitted = false;
+      media.socketClosed();
       duoControl.clear();
       rotationCursor = null;
       if (stopped) return;
@@ -1457,6 +1483,7 @@ export function createDeviceStreamClient(
     stop,
     setMjpegImage,
     controlDuo: duoControl.enqueue,
+    setSound: media.setSound,
     sendRawTouch: (phase, x, y) => {
       if (platform === "ios") send(taggedJson(IOS_MSG_TOUCH, { type: phase, x, y }));
     },

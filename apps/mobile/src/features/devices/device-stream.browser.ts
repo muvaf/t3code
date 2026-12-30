@@ -12,6 +12,7 @@ declare global {
 }
 
 let activeClient: ReturnType<typeof createDeviceStreamClient> | null = null;
+let sound: boolean | null = null;
 
 // The WebView has no catalogs: status details leave marked, and React Native resolves them.
 const keepMarked = ((message: string) => message) as NonNullable<
@@ -21,10 +22,12 @@ const keepMarked = ((message: string) => message) as NonNullable<
 export function stop() {
   activeClient?.stop();
   activeClient = null;
+  sound = null;
 }
 
-export function command(button: "home" | "back" | "appSwitcher" | "rotate") {
+export function command(button: "home" | "back" | "appSwitcher" | "rotate" | "toggleSound") {
   if (button === "rotate") activeClient?.rotate();
+  else if (button === "toggleSound") activeClient?.setSound(!sound);
   else activeClient?.pressButton(button);
 }
 
@@ -147,6 +150,10 @@ export function start(configuration: DeviceStreamConfiguration) {
         canvas.style.display = "";
       },
       onUnauthorized: unauthorized,
+      onSound: (on) => {
+        sound = on;
+        post({ type: "sound", on });
+      },
       onInputConnected: (connected) => {
         inputConnected = connected;
         inputStatus.style.display = streaming && !connected ? "block" : "none";

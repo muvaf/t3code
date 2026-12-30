@@ -135,6 +135,7 @@ const PROPER_NOUNS = [
   "Anthropic",
   "Tailscale",
   "Simlock",
+  "Limrun",
   "macOS",
   "Windows",
   "Linux",
