@@ -47,7 +47,7 @@ Use simulators/emulators on another macOS or Linux machine (e.g., a Mac build ho
 
 Run iOS simulators and Android emulators in [Limrun](https://limrun.com) without a Mac or an Android SDK of your own:
 
-1. Open **Settings → Devices → Add source → Limrun** and enter an API key, or set `LIMRUN_API_KEY` on the environment server. Choose a region, how many devices may run at once, and time limits.
+1. Open **Settings → Devices → Add source → Limrun** and enter an API key, or set `LIMRUN_API_KEY` on the environment server. Choose how many devices may run at once, and time limits.
 2. Open an iPhone, iPhone Duo, or iPad, or an Android 14 to 17 phone, foldable, or tablet from the Device panel. Fold an iPhone Duo or Android foldable from the toolbar; the Duo's hinge also pinches in **3D view**, without laptop and tent stances.
 3. Power off a device when finished, because it bills your Limrun account until it stops. Closing its tab only stops watching it.
 

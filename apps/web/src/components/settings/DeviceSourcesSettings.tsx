@@ -630,9 +630,7 @@ export function DeviceSourcesSettings(props: {
         shared: true,
         title: host.label,
         kind: "Limrun",
-        description: host.region
-          ? gt`${{ region: host.region }} · Up to ${{ devices: host.maxConcurrentSessions }} devices, ${{ minutes: host.maxSessionMinutes }} minutes each`
-          : gt`Automatic region · Up to ${{ devices: host.maxConcurrentSessions }} devices, ${{ minutes: host.maxSessionMinutes }} minutes each`,
+        description: gt`Up to ${{ devices: host.maxConcurrentSessions }} devices, ${{ minutes: host.maxSessionMinutes }} minutes each`,
         environments: active.map((member) => ({
           environmentId: member.environmentId,
           label: member.label,

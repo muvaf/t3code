@@ -39,7 +39,6 @@ export function LimrunDeviceHostEditor(props: {
   const next = {
     ...draft,
     label: draft.label.trim(),
-    region: draft.region.trim(),
     apiKey: key ?? props.host.apiKey,
   };
   const savedKey =
@@ -94,15 +93,6 @@ export function LimrunDeviceHostEditor(props: {
               </Button>
             ) : null}
           </div>
-          <label className="block space-y-1 text-sm">
-            <T>Region</T>
-            <Input
-              value={draft.region}
-              placeholder={gt`Automatic`}
-              onChange={(e) => setDraft({ ...draft, region: e.target.value })}
-              disabled={props.busy}
-            />
-          </label>
           {(
             [
               {

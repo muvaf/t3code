@@ -69,7 +69,6 @@ const config = (overrides: Partial<LimrunDeviceHostConfig> = {}): LimrunDeviceHo
   id: "cloud",
   label: "Limrun",
   apiKey: "organization-key",
-  region: "",
   maxConcurrentSessions: 1,
   maxSessionMinutes: 10,
   idleMinutes: 2,
@@ -194,7 +193,7 @@ describe("Limrun host", () => {
   it.effect("starts a bounded simulator and routes its stream and agent to it", () =>
     Effect.gen(function* () {
       const limrun = fakeLimrun();
-      const { ready, catalog } = yield* makeHost(limrun, config({ region: "eu-north1" }));
+      const { ready, catalog } = yield* makeHost(limrun, config());
       expect(catalog.map(({ name, version, booted }) => [name, version, booted])).toEqual([
         ["iPhone", "iOS", false],
         ["iPad", "iOS", false],
@@ -207,7 +206,6 @@ describe("Limrun host", () => {
       const id = yield* ready.devices.boot(catalog[2]!);
       expect(limrun.created[0]!.spec).toEqual({
         model: "iphone-duo",
-        region: "eu-north1",
         hardTimeout: "10m",
         inactivityTimeout: "2m",
         sidecar: { agentDevice: { enabled: true, version: AGENT_DEVICE_VERSION } },

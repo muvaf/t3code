@@ -5,7 +5,6 @@ export const newLimrunDeviceHost = (id: string): LimrunDeviceHostConfig => ({
   id,
   label: "Limrun",
   apiKey: "",
-  region: "",
   maxConcurrentSessions: 2,
   maxSessionMinutes: 60,
   idleMinutes: 10,

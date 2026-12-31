@@ -1103,7 +1103,6 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
               id: "limrun",
               label: "Limrun",
               apiKey: limrunReference,
-              region: "",
               maxConcurrentSessions: 2,
               maxSessionMinutes: 60,
               idleMinutes: 10,

@@ -105,7 +105,6 @@ export const LimrunDeviceHostConfig = Schema.Struct({
     Schema.withDecodingDefaultKey(Effect.succeed("")),
     Schema.annotateKey({ settingsSecret: true }),
   ),
-  region: TrimmedString.pipe(Schema.withDecodingDefaultKey(Effect.succeed(""))),
   maxConcurrentSessions: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 20 })).pipe(
     Schema.withDecodingDefaultKey(Effect.succeed(2)),
   ),

@@ -273,7 +273,6 @@ export const make = Effect.fn("LimrunDeviceHost.make")(function* (
               ...(entry.androidVersion
                 ? { clues: [{ kind: "OSVersion", osVersion: entry.androidVersion }] }
                 : {}),
-              ...(config.region ? { region: config.region } : {}),
               hardTimeout: `${config.maxSessionMinutes}m`,
               inactivityTimeout: `${config.idleMinutes}m`,
               sidecar: { agentDevice: { enabled: true, version: AGENT_DEVICE_VERSION } },
