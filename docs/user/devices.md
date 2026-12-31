@@ -31,7 +31,7 @@ When an agent opens a device, it floats over chat by default (disable **Settings
 
 ## Remote connections
 
-Device video streams through the environment server (works over LAN, Tailscale, and T3 Connect). Live video requires HTTPS or `localhost`—plain HTTP remote origins fall back to still images on iOS and disable video on Android (except Expo Simulators).
+Device video streams through the environment server (works over LAN, Tailscale, and T3 Connect). Live video requires HTTPS or `localhost`—plain HTTP remote origins fall back to still images on iOS and disable video on Android (except Expo Simulators and Limrun).
 
 ## SSH device hosts
 
@@ -42,6 +42,19 @@ Use simulators/emulators on another macOS or Linux machine (e.g., a Mac build ho
 3. First listing installs pinned device helpers on the SSH host.
 
 > Note: Remote simulators cannot reach `localhost` dev servers (like Metro) on your main host without port forwarding or a reachable network address.
+
+## Limrun cloud devices
+
+Run iOS simulators and Android emulators in [Limrun](https://limrun.com) without installing Xcode or the Android SDK.
+
+1. Open **Settings → Devices → Add source → Limrun**. Enter an API key or set `LIMRUN_API_KEY` on the environment server.
+2. Set the maximum number of devices, session duration, and idle timeout. Each device bills your Limrun account until it stops.
+3. From the Device panel, choose an iPhone, iPhone Duo, iPad, or Android phone, foldable, or tablet. Android versions 14 through 17 are available.
+4. Choose **Power off device** when finished. Closing a tab leaves its device running.
+
+Your browser must be able to reach Limrun's WebRTC media addresses. You can fold the iPhone Duo from the toolbar and adjust its hinge in **3D view**. Laptop and tent stances and host-side settings are unavailable.
+
+Removing the source or turning off **Use devices** requests shutdown of its devices. If the server loses its connection, Limrun enforces the time limits.
 
 ## Simlock hosts
 

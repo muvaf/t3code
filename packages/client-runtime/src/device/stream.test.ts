@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import {
   createDeviceStreamClient,
+  type DeviceStreamTarget,
   AvccDemuxer,
   avcCodecString,
   parseSemuPacket,
@@ -466,10 +467,16 @@ describe("WebRTC device streams", () => {
   function setup(
     platform: "ios" | "android" = "android",
     stream: unknown = { transport: "webrtc" },
+    target: Partial<DeviceStreamTarget> = {},
   ) {
     vi.useFakeTimers();
     // The iOS cases model an Android WebView on a plain-http origin: no WebCodecs.
     expect("VideoDecoder" in globalThis).toBe(false);
+    // A Duo panel feed plays only on a client that decodes H.264.
+    if (target.videoOnly) {
+      vi.stubGlobal("VideoDecoder", vi.fn());
+      vi.stubGlobal("EncodedVideoChunk", vi.fn());
+    }
     const sockets: Socket[] = [];
     class Socket {
       static OPEN = 1;
@@ -550,6 +557,7 @@ describe("WebRTC device streams", () => {
     const client = createDeviceStreamClient(
       {
         platform,
+        ...target,
         deviceId: "session-1",
         access: {
           httpBase: "https://test/api/device-hub",
@@ -568,6 +576,36 @@ describe("WebRTC device streams", () => {
 
   const serveSim = "https://test/api/device-hub/vendor/serve-sim";
   const mjpegUrl = `${serveSim}/helper/session-1/stream.mjpeg?hostId=eas`;
+
+  it.each([1, 3] as const)("negotiates a watch-only Duo panel %s over WebRTC", async (panelId) => {
+    const { client, fetch, peers, sockets } = setup("ios", undefined, {
+      panelId,
+      videoOnly: true,
+    });
+    fetch.mockImplementation((url: string) =>
+      Promise.resolve(
+        url.includes("stream.avcc")
+          ? Response.json(
+              { error: "stream_transport_locked", transport: "webrtc" },
+              { status: 409 },
+            )
+          : url.includes("/api?")
+            ? Response.json({ streamSettings: { transport: "webrtc" } })
+            : Response.json({ type: "answer", sdp: "answer-sdp" }),
+      ),
+    );
+    client.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sockets).toHaveLength(0);
+    expect(peers[0]?.setRemoteDescription).toHaveBeenCalledWith({
+      type: "answer",
+      sdp: "answer-sdp",
+    });
+    expect(fetch.mock.calls.map(([url]) => url)).toContain(
+      `https://test/api/device-hub/vendor/serve-sim/helper/session-1/webrtc/offer?panel=${panelId}&hostId=eas`,
+    );
+    client.stop();
+  });
 
   it("streams over WebRTC when serve-emu advertises it, with input that reconnects on its own", async () => {
     const { client, events, fetch, peers, videos, sockets, present } = setup();
