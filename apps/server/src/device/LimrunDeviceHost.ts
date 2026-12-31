@@ -1,8 +1,8 @@
 /**
- * Limrun instances serve serve-sim's or serve-emu's protocol and agent-device themselves, so T3 only
- * starts, routes to and stops them. Each one bills until it stops: this host bounds them, stops them
- * all when it stops, and stops the ones a previous server left behind.
+ * Limrun serves the stream and agent-device protocols directly. The SDK handles settings
+ * that local hosts change with simctl, adb and serve-sim helpers.
  */
+import type { createInstanceClient } from "@limrun/api";
 import {
   DeviceBootError,
   DeviceHostUnavailableError,
@@ -32,6 +32,12 @@ import { ensureDeviceDirectory } from "./DeviceDirectory.ts";
 import * as DeviceHost from "./DeviceHost.ts";
 import { AGENT_DEVICE_VERSION } from "./DeviceToolchain.ts";
 import { type LimrunApi, type LimrunInstance, makeLimrunApi } from "./LimrunApi.ts";
+import {
+  LIMRUN_SETTINGS_HELPERS,
+  runPermissionsHelper,
+  runSettingsHelper,
+  type SimulatorClient,
+} from "./LimrunIosSettings.ts";
 
 const HUB_PREFIXES = { ios: "/vendor/serve-sim", android: "/vendor/serve-emu" } as const;
 const OWNER_LABEL = "t3code-host";
@@ -89,6 +95,27 @@ const decodeServeEmuApi = HttpClientResponse.schemaBodyJson(
   Schema.Struct({ serial: Schema.NonEmptyString }),
 );
 
+/** The part of the SDK's Android client that device settings use. */
+export type EmulatorClient = Pick<
+  Awaited<ReturnType<typeof createInstanceClient>>,
+  "adbShell" | "disconnect"
+>;
+type ConnectionOptions = { readonly apiUrl: string; readonly token: string };
+export interface LimrunClients {
+  readonly ios: (options: ConnectionOptions) => Promise<SimulatorClient>;
+  readonly android: (options: ConnectionOptions) => Promise<EmulatorClient>;
+}
+const sdkClients: LimrunClients = {
+  ios: async (options) => {
+    const { Ios } = await import("@limrun/api");
+    return Ios.createInstanceClient({ ...options, logLevel: "none" });
+  },
+  android: async (options) => {
+    const { createInstanceClient } = await import("@limrun/api");
+    return createInstanceClient({ ...options, logLevel: "none" });
+  },
+};
+
 interface Running {
   readonly id: string;
   readonly device: DeviceHost.HostDevice;
@@ -96,12 +123,29 @@ interface Running {
   readonly remoteId: string;
   readonly streamUrl: string;
   readonly token: Redacted.Redacted<string>;
+  readonly apiUrl: string;
   readonly agentUrl: string | undefined;
   readonly agentError: string | undefined;
   checkedAt: number;
+  simulator?: Promise<SimulatorClient>;
+  emulator?: Promise<EmulatorClient>;
 }
 
-export const make = Effect.fn("LimrunDeviceHost.make")(function* (config: LimrunDeviceHostConfig) {
+/** `adb emu geo fix` talks to the emulator's console. Limrun has none, so this mocks the location. */
+const setLocationScript = (longitude: string, latitude: string) =>
+  [
+    "appops set com.android.shell android:mock_location allow",
+    ...["gps", "network", "fused"].flatMap((provider) => [
+      `cmd location providers add-test-provider ${provider}`,
+      `cmd location providers set-test-provider-enabled ${provider} true`,
+      `cmd location providers set-test-provider-location ${provider} --location ${latitude},${longitude}`,
+    ]),
+  ].join(" && ");
+
+export const make = Effect.fn("LimrunDeviceHost.make")(function* (
+  config: LimrunDeviceHostConfig,
+  clients: LimrunClients = sdkClients,
+) {
   const http = yield* HttpClient.HttpClient;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -187,9 +231,19 @@ export const make = Effect.fn("LimrunDeviceHost.make")(function* (config: Limrun
     return { api, owner };
   }).pipe(initializeLock.withPermit);
 
+  // A connection can still be opening when its instance ends.
+  const disconnect = (item: Running) => {
+    const client = item.simulator ?? item.emulator;
+    delete item.simulator;
+    delete item.emulator;
+    if (client) void client.then((connected) => connected.disconnect()).catch(() => {});
+  };
+
   const forget = (id: string) =>
     Effect.sync(() => {
+      const item = running.get(id);
       running.delete(id);
+      if (item) disconnect(item);
       pendingDeletes.delete(id);
     });
 
@@ -263,7 +317,7 @@ export const make = Effect.fn("LimrunDeviceHost.make")(function* (config: Limrun
           Effect.gen(function* () {
             const status = yield* awaitReady(api, created);
             const streamUrl = status.adapters?.t3code?.url;
-            if (!status.token || !streamUrl)
+            if (!status.token || !status.apiUrl || !streamUrl)
               return yield* unavailable(
                 `Limrun did not return a connection to the device. Check that the API key may control ${platform === "ios" ? "iOS simulators" : "Android emulators"}.`,
               );
@@ -286,6 +340,7 @@ export const make = Effect.fn("LimrunDeviceHost.make")(function* (config: Limrun
               remoteId,
               streamUrl,
               token,
+              apiUrl: status.apiUrl,
               agentUrl: status.sidecar?.agentDevice?.url,
               agentError: status.sidecar?.agentDevice?.errorMessage,
               checkedAt: yield* Clock.currentTimeMillis,
@@ -424,8 +479,100 @@ export const make = Effect.fn("LimrunDeviceHost.make")(function* (config: Limrun
       };
     });
 
+  const connection = (item: Running) => ({
+    apiUrl: item.apiUrl,
+    token: Redacted.value(item.token),
+  });
+  const simulatorOf = (item: Running) =>
+    (item.simulator ??= clients.ios(connection(item)).catch((error: unknown) => {
+      delete item.simulator;
+      throw error;
+    }));
+  const emulatorOf = (item: Running) =>
+    (item.emulator ??= clients.android(connection(item)).catch((error: unknown) => {
+      delete item.emulator;
+      throw error;
+    }));
+
+  /**
+   * Device settings are `xcrun simctl` and `adb shell` commands, which Limrun runs for the
+   * instance's device, and serve-sim's helpers, which the SDK stands in for.
+   */
+  const run: DeviceHost.DeviceHostReady["run"] = Effect.fn("LimrunDeviceHost.run")(
+    function* (command, args, options) {
+      const unsupported = {
+        stdout: "",
+        stderr: "This command is unavailable on Limrun.",
+        code: 127,
+      };
+      if (command === "adb") {
+        const [, serial, verb, ...words] = args;
+        const item = running.get(serial ?? "");
+        // Limrun emulators have no physical keys, so monkey must skip system key events.
+        if (verb === "shell" && words[0] === "monkey") words.splice(1, 0, "--pct-syskeys", "0");
+        // DeviceActions quotes each shell argument for adb's space-joined command.
+        const script =
+          verb === "shell"
+            ? words.join(" ")
+            : verb === "emu" && words[0] === "geo" && words[1] === "fix" && words[2] && words[3]
+              ? setLocationScript(words[2], words[3])
+              : undefined;
+        if (item?.device.platform !== "android" || !script) return unsupported;
+        return yield* Effect.tryPromise({
+          try: async () => {
+            const client = await emulatorOf(item);
+            const result = await client.adbShell("sh", ["-c", script], {
+              timeoutMs: options?.timeoutMs ?? 30_000,
+            });
+            return { stdout: result.stdout, stderr: result.stderr, code: result.exitCode };
+          },
+          catch: failed("adb"),
+        });
+      }
+      const [tool, verb, target, ...rest] = args;
+      const permissions = command === nodePath && tool === LIMRUN_SETTINGS_HELPERS.serveSimCli;
+      const settings = verb === "spawn" && rest[0] === LIMRUN_SETTINGS_HELPERS.serveSimAxSettings;
+      const item = running.get((permissions ? args.at(-1) : target) ?? "");
+      if (
+        !(permissions || (command === "xcrun" && tool === "simctl")) ||
+        !verb ||
+        item?.device.platform !== "ios"
+      )
+        return unsupported;
+      return yield* Effect.tryPromise({
+        try: async () => {
+          const client = await simulatorOf(item);
+          if (permissions || settings) {
+            const stdout = permissions
+              ? await runPermissionsHelper(client, args.slice(1))
+              : await runSettingsHelper(client, rest.slice(1));
+            return { stdout, stderr: "", code: 0 };
+          }
+          const result = await client
+            .simctl(
+              [verb, "booted", ...rest],
+              options?.stdin === undefined ? {} : { stdin: options.stdin },
+            )
+            .wait();
+          return {
+            stdout: result.stdout.toString(),
+            stderr: result.stderr.toString(),
+            code: result.code,
+          };
+        },
+        catch: failed("simctl"),
+      });
+    },
+    (effect, _command, _args, options) =>
+      effect.pipe(
+        Effect.timeout(Duration.millis(options?.timeoutMs ?? 30_000)),
+        Effect.orElseSucceed(() => ({ stdout: "", stderr: "Limrun command failed", code: 1 })),
+      ),
+  );
+
   const stop = Effect.suspend(() => {
     epoch++;
+    for (const item of running.values()) disconnect(item);
     return Effect.forEach([...running.keys(), ...pendingDeletes], cleanup, {
       discard: true,
       concurrency: 4,
@@ -449,12 +596,7 @@ export const make = Effect.fn("LimrunDeviceHost.make")(function* (config: Limrun
       hub: { origin: environment.LIMRUN_BASE_URL ?? "https://api.limrun.com" },
       devices,
       upstream,
-      run: () =>
-        Effect.succeed({
-          stdout: "",
-          stderr: "Limrun devices cannot run host commands.",
-          code: 127,
-        }),
+      run,
       releaseAgentSession: (session, deviceId) =>
         Effect.suspend(() => {
           const item = running.get(deviceId);
@@ -465,7 +607,7 @@ export const make = Effect.fn("LimrunDeviceHost.make")(function* (config: Limrun
               })(session)
             : Effect.void;
         }),
-      helpers: { serveSimAxSettings: null, serveSimCli: null },
+      helpers: LIMRUN_SETTINGS_HELPERS,
     };
     return ready;
   });

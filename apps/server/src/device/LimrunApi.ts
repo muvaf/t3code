@@ -14,6 +14,7 @@ const Instance = Schema.Struct({
   status: Schema.Struct({
     state: Schema.String,
     token: Schema.optional(Schema.String),
+    apiUrl: Schema.optional(Schema.String),
     errorMessage: Schema.optional(Schema.String),
     adapters: Schema.optional(
       Schema.Struct({ t3code: Schema.optional(Schema.Struct({ url: Schema.String })) }),

@@ -52,7 +52,9 @@ Run iOS simulators and Android emulators in [Limrun](https://limrun.com) without
 3. From the Device panel, choose an iPhone, iPhone Duo, iPad, or Android phone, foldable, or tablet. Android versions 14 through 17 are available.
 4. Choose **Power off device** when finished. Closing a tab leaves its device running.
 
-Your browser must be able to reach Limrun's WebRTC media addresses. You can fold the iPhone Duo from the toolbar and adjust its hinge in **3D view**. Laptop and tent stances and host-side settings are unavailable.
+Your browser must be able to reach Limrun's WebRTC media addresses. You can fold the iPhone Duo from the toolbar and adjust its hinge in **3D view**. Laptop and tent stances are unavailable.
+
+Use the toolbar to change appearance and text size. Open **Tools** to launch apps, set a location, and manage permissions. On iOS you can also change accessibility settings and send a test push notification. On Android you can rotate the display and toggle network access. These controls work with **Agents can use devices** turned off.
 
 Removing the source or turning off **Use devices** requests shutdown of its devices. If the server loses its connection, Limrun enforces the time limits.
 

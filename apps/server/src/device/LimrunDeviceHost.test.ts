@@ -14,8 +14,56 @@ import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
 import * as ServerConfig from "../config.ts";
+import { readDeviceDetail, runDeviceAction } from "./DeviceActions.ts";
 import { AGENT_DEVICE_VERSION } from "./DeviceToolchain.ts";
 import * as LimrunDeviceHost from "./LimrunDeviceHost.ts";
+import type { SimulatorClient } from "./LimrunIosSettings.ts";
+
+/** A simulator that keeps preferences and prints them as `defaults` does. */
+const fakeSimulator = () => {
+  const domains = new Map<string, Map<string, string>>();
+  const posted: string[] = [];
+  const permissions: string[][] = [];
+  const state = { offline: false };
+  const runCommand = ([, , tool, ...args]: string[]) => {
+    if (tool === "notifyutil") posted.push(...args.filter((arg) => arg !== "-p"));
+    if (tool !== "defaults") return { code: 0, stdout: "", stderr: "" };
+    const [verb, name, key, , value] = args;
+    if (verb === "write") {
+      domains.set(name!, (domains.get(name!) ?? new Map<string, string>()).set(key!, value!));
+      return { code: 0, stdout: "", stderr: "" };
+    }
+    const values = domains.get(name!);
+    if (!values) return { code: 1, stdout: "", stderr: `Domain ${name} does not exist` };
+    const lines = [...values].map(
+      ([k, v]) => `    ${/^\w+$/.test(k) && !k.startsWith("_") ? k : `"${k}"`} = ${v};`,
+    );
+    return { code: 0, stdout: `{\n${lines.join("\n")}\n}\n`, stderr: "" };
+  };
+  const client: SimulatorClient = {
+    simctl: (args) => ({
+      wait: async () => {
+        if (state.offline) throw new Error("connection closed");
+        return runCommand(args);
+      },
+    }),
+    setVoiceOver: async (enabled) => {
+      runCommand([
+        "spawn",
+        "booted",
+        "defaults",
+        "write",
+        "com.apple.Accessibility",
+        "VoiceOverTouchEnabled",
+        "-int",
+        enabled ? "1" : "0",
+      ]);
+    },
+    setPermission: async (...args) => void permissions.push(args),
+    disconnect: () => {},
+  };
+  return { client, posted, permissions, state };
+};
 
 const config = (overrides: Partial<LimrunDeviceHostConfig> = {}): LimrunDeviceHostConfig => ({
   kind: "limrun",
@@ -124,10 +172,15 @@ const layer = Layer.mergeAll(
 const makeHost = Effect.fn(function* (
   limrun: ReturnType<typeof fakeLimrun>,
   hostConfig = config(),
+  clients: Partial<LimrunDeviceHost.LimrunClients> = {},
 ) {
   const scope = yield* Scope.make();
   yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
-  const host = yield* LimrunDeviceHost.make(hostConfig).pipe(
+  const host = yield* LimrunDeviceHost.make(hostConfig, {
+    ios: () => Promise.reject(new Error("No simulator client")),
+    android: () => Promise.reject(new Error("No emulator client")),
+    ...clients,
+  }).pipe(
     Effect.provideService(HttpClient.HttpClient, limrun.http),
     Effect.provideService(Scope.Scope, scope),
     Effect.provideService(HostProcess.Environment, { LIMRUN_API_KEY: "wrong-inherited-key" }),
@@ -191,10 +244,29 @@ describe("Limrun host", () => {
     }).pipe(Effect.scoped, Effect.provide(layer)),
   );
 
-  it.effect("starts an Android emulator and routes its stream and agent to it", () =>
+  it.effect("starts an Android emulator and runs T3's adb commands on it", () =>
     Effect.gen(function* () {
       const limrun = fakeLimrun();
-      const { ready, catalog } = yield* makeHost(limrun);
+      const shell: string[] = [];
+      let connections = 0;
+      const disconnected = Promise.withResolvers<void>();
+      const { ready, catalog } = yield* makeHost(limrun, config(), {
+        android: async (options) => {
+          expect(options).toEqual({
+            apiUrl: "https://device.test/android_1",
+            token: "token-android_1",
+          });
+          connections++;
+          return {
+            adbShell: async (command, args = []) => {
+              expect([command, args[0]]).toEqual(["sh", "-c"]);
+              shell.push(args[1]!);
+              return { stdout: "Night mode: yes", stderr: "", exitCode: 0, truncated: false };
+            },
+            disconnect: disconnected.resolve,
+          };
+        },
+      });
       const id = yield* ready.devices.boot(
         catalog.find((device) => device.id === "limrun:android:foldable:14")!,
       );
@@ -213,7 +285,44 @@ describe("Limrun host", () => {
         yield* ready.upstream!("/vendor/serve-sim/api", new URLSearchParams({ device: id })),
       ).toBeNull();
 
-      yield* makeHost(limrun);
+      yield* runDeviceAction(ready, "android", {
+        hostId: "cloud",
+        deviceId: id,
+        type: "openUrl",
+        url: "https://example.com/?a=1&b=it's",
+      });
+      expect(shell).toEqual([
+        "am start -a android.intent.action.VIEW -d 'https://example.com/?a=1&b=it'\\''s'",
+      ]);
+      yield* runDeviceAction(ready, "android", {
+        hostId: "cloud",
+        deviceId: id,
+        type: "setLocation",
+        latitude: 48.8584,
+        longitude: 2.2945,
+      });
+      expect(shell.at(-1)).toContain("set-test-provider-location gps --location 48.8584,2.2945");
+      yield* runDeviceAction(ready, "android", {
+        hostId: "cloud",
+        deviceId: id,
+        type: "launchApp",
+        appId: "com.example.app",
+      });
+      expect(shell.at(-1)).toBe(
+        "monkey --pct-syskeys 0 -p com.example.app -c android.intent.category.LAUNCHER 1",
+      );
+      expect((yield* readDeviceDetail(ready, "android", id)).settings.appearance).toBe("dark");
+
+      yield* runDeviceAction(ready, "android", {
+        hostId: "cloud",
+        deviceId: id,
+        type: "setOrientation",
+        value: "landscape_left",
+      });
+      expect(shell.at(-1)).toBe("cmd window user-rotation lock 1");
+      expect(connections).toBe(1);
+      yield* ready.devices.shutdown({ id, platform: "android" });
+      yield* Effect.promise(() => disconnected.promise);
       expect(limrun.instances.size).toBe(0);
     }).pipe(Effect.scoped, Effect.provide(layer)),
   );
@@ -347,6 +456,118 @@ describe("Limrun host", () => {
       ).not.toBeNull();
       const error = yield* Effect.flip(ready.devices.agentEndpoint!(id));
       expect(error.message).toContain("agent-device could not start");
+    }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
+
+  it.effect("routes simulator commands and push payloads to the booted device", () =>
+    Effect.gen(function* () {
+      const commands: Array<{ args: string[]; stdin?: string }> = [];
+      const { ready, catalog } = yield* makeHost(fakeLimrun(), config(), {
+        ios: async () => ({
+          ...fakeSimulator().client,
+          simctl: (args, options) => ({
+            wait: async () => {
+              commands.push({ args, ...(options?.stdin ? { stdin: String(options.stdin) } : {}) });
+              return { code: 0, stdout: "", stderr: "" };
+            },
+          }),
+        }),
+      });
+      const target = { hostId: "cloud", deviceId: yield* ready.devices.boot(catalog[0]!) };
+      yield* runDeviceAction(ready, "ios", { ...target, type: "setAppearance", value: "dark" });
+      yield* runDeviceAction(ready, "ios", {
+        ...target,
+        type: "sendPush",
+        appId: "com.example.app",
+        payload: "hello",
+      });
+      expect(commands).toEqual([
+        { args: ["ui", "booted", "appearance", "dark"] },
+        { args: ["push", "booted", "com.example.app", "-"], stdin: '{"aps":{"alert":"hello"}}' },
+      ]);
+    }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
+
+  it.effect("changes and reads back the settings simctl has no command for", () =>
+    Effect.gen(function* () {
+      const simulator = fakeSimulator();
+      const { ready, catalog } = yield* makeHost(fakeLimrun(), config(), {
+        ios: async () => simulator.client,
+      });
+      const deviceId = yield* ready.devices.boot(catalog[0]!);
+      const target = { hostId: "cloud", deviceId } as const;
+      const settings = readDeviceDetail(ready, "ios", deviceId).pipe(
+        Effect.map((detail) => detail.settings),
+      );
+      const off = {
+        reduceMotion: false,
+        reduceTransparency: false,
+        showBorders: false,
+        voiceOver: false,
+        liquidGlass: "clear",
+        colorFilter: "none",
+      };
+      expect(yield* settings).toMatchObject(off);
+
+      for (const setting of [
+        "reduceMotion",
+        "reduceTransparency",
+        "showBorders",
+        "voiceOver",
+      ] as const) {
+        yield* runDeviceAction(ready, "ios", {
+          ...target,
+          type: "setToggle",
+          setting,
+          value: true,
+        });
+        expect(yield* settings).toMatchObject({ ...off, [setting]: true });
+        yield* runDeviceAction(ready, "ios", {
+          ...target,
+          type: "setToggle",
+          setting,
+          value: false,
+        });
+        expect(yield* settings).toMatchObject(off);
+      }
+      yield* runDeviceAction(ready, "ios", { ...target, type: "setLiquidGlass", value: "tinted" });
+      expect(yield* settings).toMatchObject({ ...off, liquidGlass: "tinted" });
+      yield* runDeviceAction(ready, "ios", { ...target, type: "setLiquidGlass", value: "clear" });
+      for (const value of ["grayscale", "red-green", "green-red", "blue-yellow", "none"] as const) {
+        yield* runDeviceAction(ready, "ios", { ...target, type: "setColorFilter", value });
+        expect(yield* settings).toMatchObject({ ...off, colorFilter: value });
+      }
+      expect(new Set(simulator.posted)).toEqual(
+        new Set([
+          "com.apple.accessibility.cache.reduce.motion",
+          "com.apple.accessibility.cache.enhance.background.contrast",
+          "com.apple.accessibility.cache.button.shapes.enabled",
+          "UIViewGlassLegibilityUpdateNotification",
+          "com.apple.mediaaccessibility.displayFilterSettingsChanged",
+          "com.apple.accessibility.cache.grayscale",
+        ]),
+      );
+
+      yield* runDeviceAction(ready, "ios", {
+        ...target,
+        type: "setPermission",
+        appId: "com.example.app",
+        permission: "notifications",
+        decision: "revoke",
+      });
+      expect(simulator.permissions).toEqual([["com.example.app", "notifications", "denied"]]);
+    }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
+
+  it.effect("reports settings it could not read as unknown, not off", () =>
+    Effect.gen(function* () {
+      const simulator = fakeSimulator();
+      const { ready, catalog } = yield* makeHost(fakeLimrun(), config(), {
+        ios: async () => simulator.client,
+      });
+      const deviceId = yield* ready.devices.boot(catalog[0]!);
+      simulator.state.offline = true;
+      expect((yield* readDeviceDetail(ready, "ios", deviceId)).settings).toEqual({});
     }).pipe(Effect.scoped, Effect.provide(layer)),
   );
 });
